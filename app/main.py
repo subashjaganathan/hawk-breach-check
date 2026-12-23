@@ -8,10 +8,13 @@ or query-logging later.
 
 import hashlib
 import os
+from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 SOLR_URL = os.environ.get("SOLR_URL", "http://localhost:8983/solr").rstrip("/")
 SOLR_CORE = os.environ.get("SOLR_CORE", "BigData")
@@ -19,18 +22,44 @@ MAX_ROWS = int(os.environ.get("MAX_ROWS", "100"))
 
 SOLR_BASE = f"{SOLR_URL}/{SOLR_CORE}"
 
-app = FastAPI(title="HAWK", docs_url=None, redoc_url=None)
+# Binding to 127.0.0.1 does not stop DNS rebinding: a web page the analyst visits
+# can point its own hostname at 127.0.0.1 and read /api/check from their browser.
+# Those requests carry the attacker's hostname, so only known names are served.
+ALLOWED_HOSTS = [
+    h.strip() for h in os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()
+]
+
 client = httpx.AsyncClient(timeout=15.0)
 
 
-@app.on_event("startup")
-async def _startup() -> None:
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
     await _ensure_text_catchall()
-
-
-@app.on_event("shutdown")
-async def _shutdown() -> None:
+    yield
     await client.aclose()
+
+
+app = FastAPI(title="HAWK", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
+
+
+@app.middleware("http")
+async def _security_headers(request, call_next):
+    resp = await call_next(request)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Content-Security-Policy"] = (
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; form-action 'self'; "
+        "base-uri 'none'; frame-ancestors 'none'"
+    )
+    if request.url.path.startswith("/api/"):
+        # Record contents must not linger in the browser's disk cache.
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+# Added last, so it runs first.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
 
 async def _ensure_text_catchall() -> None:
@@ -97,6 +126,8 @@ async def search(q: str = "", start: int = 0, rows: int = 10, sort: str = ""):
         params["sort"] = sort
 
     resp = await _solr_get("/select", params)
+    if resp.status_code >= 500:
+        raise HTTPException(status_code=502, detail=_solr_error_message(resp))
     if resp.status_code >= 400:
         # Solr 4xx (e.g. bad sort field, malformed query) -> clean 400.
         raise HTTPException(status_code=400, detail=_solr_error_message(resp))
@@ -151,6 +182,19 @@ def _normalize(value: str, kind: str) -> str:
 
 def _sha256(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+class CheckRequest(BaseModel):
+    email: str = ""
+    username: str = ""
+    phone: str = ""
+
+
+@app.post("/api/check")
+async def check_post(body: CheckRequest):
+    """What the UI uses: a request body keeps the plaintext identifier out of
+    access logs and browser history, where a query string would leave it."""
+    return await check(body.email, body.username, body.phone)
 
 
 @app.get("/api/check")
