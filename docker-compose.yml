@@ -31,6 +31,15 @@ services:
       SOLR_URL: http://solr:8983/solr
       SOLR_CORE: BigData
       MAX_ROWS: "100"
+      # Hostnames the app answers to (blocks DNS rebinding from web pages).
+      ALLOWED_HOSTS: "localhost,127.0.0.1"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       # Also localhost-only by default. This is the seam where you'd add
       # auth / rate-limiting before exposing it beyond this machine.

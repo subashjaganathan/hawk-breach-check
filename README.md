@@ -153,7 +153,7 @@ the current page, and a Solr health dot.
 |-------|---------|
 | `GET /api/search?q=&start=&rows=&sort=` | Proxies to Solr `select` (edismax, `df=_text_`, highlighting on). Empty `q` → `*:*`. `rows` clamped to `MAX_ROWS`. Returns `{total, start, rows, query, docs, highlighting}`. Solr 4xx → clean `400` with the Solr message; unreachable Solr → `503`. |
 | `GET /api/fields` | Non-underscore schema fields, so the UI adapts to your data. |
-| `GET /api/check?email=&username=&phone=` | **Breach check (offline only).** Hashes each supplied identifier (SHA-256 of the normalized value) and exact-matches it against `email_h`/`username_h`/`phone_h`, returning the **full** matching records. Returns `{found, count, checked, docs}`. See the breach-check section. |
+| `POST /api/check` with JSON `{email, username, phone}` | **Breach check (offline only).** Used by the UI, so the identifier you type stays out of logs and browser history. `GET` with the same names as query parameters also works. Hashes each supplied identifier (SHA-256 of the normalized value) and exact-matches it against `email_h`/`username_h`/`phone_h`, returning the **full** matching records. Returns `{found, count, checked, docs}`. See the breach-check section. |
 | `GET /api/health` | Pings Solr, returns `{ok, core}`. |
 
 Configured via env (set in `docker-compose.yml`): `SOLR_URL`, `SOLR_CORE`,
@@ -213,6 +213,12 @@ control. Keep it that way:
   Solr's raw admin/update endpoints to the browser. The proxy port is *also*
   bound to localhost by default - if you expose it (e.g. on a LAN or behind a
   tunnel), add auth at the proxy first.
+- **Only known hostnames are served.** The app answers to `localhost` and
+  `127.0.0.1` and returns `400` for anything else. Without this, a web page you
+  visit could use DNS rebinding to read breach records through your browser. If
+  you add a hostname, set `ALLOWED_HOSTS` in `docker-compose.yml`.
+- **Identifiers are not logged.** Uvicorn's access log is off and the container
+  runs as a non-root user with a read-only filesystem.
 - **Move off schemaless once your fields are settled.** The `_default` configset
   is convenient for getting started, but field-guessing is brittle (a single
   oddly-typed value can lock a field to the wrong type) and the index is larger
@@ -222,6 +228,15 @@ control. Keep it that way:
   `title`, `event`), set `indexed`/`stored` deliberately, and only copy the
   fields you actually search into `_text_`. The payoff is better relevance and a
   smaller, faster index.
+
+## Tests
+
+```bash
+pip install -r app/requirements.txt pytest
+pytest -q
+```
+
+CI also builds the stack, ingests both sample files and checks the live API.
 
 ## Notes
 

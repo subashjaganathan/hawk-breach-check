@@ -152,13 +152,13 @@
 
   async function runCheck() {
     clearOutput();
-    const p = new URLSearchParams();
-    if (els.email.value.trim()) p.set("email", els.email.value.trim());
-    if (els.username.value.trim()) p.set("username", els.username.value.trim());
-    if (els.phone.value.trim()) p.set("phone", els.phone.value.trim());
-    if (![...p].length) { showState("Enter an email, username, or phone to check.", false); return; }
+    const p = {};
+    if (els.email.value.trim()) p.email = els.email.value.trim();
+    if (els.username.value.trim()) p.username = els.username.value.trim();
+    if (els.phone.value.trim()) p.phone = els.phone.value.trim();
+    if (!Object.keys(p).length) { showState("Enter an email, username, or phone to check.", false); return; }
     let resp, data;
-    try { resp = await fetch("/api/check?" + p.toString()); }
+    try { resp = await fetch("/api/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) }); }
     catch (e) { showState("Proxy unreachable. Could not reach the check API.", true); return; }
     try { data = await resp.json(); } catch (e) { data = {}; }
     if (!resp.ok) { showState((data && data.detail) ? data.detail : `Request failed (${resp.status})`, true); return; }

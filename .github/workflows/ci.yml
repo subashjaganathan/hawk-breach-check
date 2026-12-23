@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r app/requirements.txt pytest
+      - run: pytest -q
+
+  stack:
+    # The real thing: build, start Solr, ingest the synthetic samples, query.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose up --build -d --wait
+      - name: Wait for the app
+        run: curl -sf --retry 20 --retry-delay 2 --retry-all-errors localhost:3000/api/health
+      - run: python3 ingest.py sample.jsonl
+      - run: python3 ingest.py sample_breach.jsonl --email-field email --username-field username --phone-field phone
+      - name: Check the live API
+        run: |
+          set -e
+          curl -sf 'localhost:3000/api/search?q=cobaltstrike' | jq -e '.total > 0'
+          curl -sf localhost:3000/api/check --json '{"email":"ALICE@example.com"}' | jq -e '.count == 2'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' 'localhost:3000/api/check?email=alice@example.com')" = 400
+          ! docker compose logs app | grep -i 'alice'
+      - if: failure()
+        run: docker compose logs
